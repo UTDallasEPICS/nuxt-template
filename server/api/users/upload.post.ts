@@ -4,6 +4,7 @@ import { db } from '~~/server/utils/db'
 import { user } from '~~/server/db/schema'
 import { eq } from 'drizzle-orm'
 import { requireUser } from '~~/server/utils/session'
+import { detectImageType } from '~~/server/utils/imageMimeType'
 
 export default defineEventHandler(async (event) => {
   // Auth is enforced by the gateway (server/middleware/auth.ts); requireUser
@@ -22,6 +23,15 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'File missing' })
   }
 
+  const imageType = detectImageType(file.data)
+
+  if (!imageType) {
+    throw createError({
+      statusCode: 400,
+      statusMessage: 'Unsupported image format. Upload a PNG, JPEG, GIF, WebP, or AVIF image.',
+    })
+  }
+
   const dirPath = path.join(
     process.env.UPLOAD_STORAGE_PATH || 'public/images',
     'users',
@@ -33,7 +43,7 @@ export default defineEventHandler(async (event) => {
     fs.mkdirSync(dirPath, { recursive: true })
   }
 
-  const randomImageId = crypto.randomUUID()
+  const randomImageId = `${crypto.randomUUID()}${imageType.extension}`
 
   const filePath = path.join(dirPath, randomImageId)
 
@@ -41,9 +51,10 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, message: 'Image already exists.' })
   }
 
-  await fs.writeFile(filePath, file.data, (err) => {
-    if (err) throw err
-  })
+  // Persist the bytes before updating the user's image path. The callback
+  // overload of fs.writeFile returns immediately, so awaiting it does not wait
+  // for the write to finish.
+  fs.writeFileSync(filePath, file.data)
 
   const imagePath = path.join('users', currentUser.id, 'images', randomImageId)
 
