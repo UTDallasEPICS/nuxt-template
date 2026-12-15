@@ -1,14 +1,49 @@
 name: Deploy Project Environment
 
-# Reusable deploy pipeline shared by main.yml (prod) and stage.yml (stage).
-# Pipeline order is deliberate: build -> migrate -> push -> deploy,
-# so a failed migration never publishes an image.
+# Reusable deploy pipeline for ECS deployments and the opt-in stage Lambda test.
+# For a Lambda bootstrap run, publish-only creates the required ECR image before
+# Terraform creates the function; manually rerun with deploy=true afterward.
 on:
   workflow_call:
     inputs:
       environment:
-        description: "Target environment (prod or stage)"
+        description: 'Target environment (prod or stage)'
         required: true
+        type: string
+      deployment_target:
+        description: 'ecs for the existing container flow, lambda for the stage web Lambda'
+        required: false
+        default: ecs
+        type: string
+      publish_only:
+        description: 'Build/push the Lambda image but do not migrate or deploy it'
+        required: false
+        default: false
+        type: boolean
+      dockerfile:
+        description: 'Dockerfile used to build the deployment image'
+        required: false
+        default: Dockerfile
+        type: string
+      image_tag:
+        description: 'Image tag to publish; defaults to the deployment environment'
+        required: false
+        type: string
+      lambda_function_name:
+        description: 'Target Lambda function name for Lambda deployments'
+        required: false
+        type: string
+      migration_function_name:
+        description: 'Migration Lambda function name'
+        required: false
+        type: string
+      env_bucket:
+        description: 'S3 bucket used for environment and migration artifacts'
+        required: false
+        type: string
+      aws_region:
+        description: 'AWS region for the deployment'
+        required: false
         type: string
 
 permissions:
@@ -29,7 +64,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.ACTIONS_ROLE_ARN }}
           role-session-name: GitHub_to_AWS_via_FederatedOIDC
-          aws-region: us-east-2
+          aws-region: ${{ inputs.aws_region || vars.AWS_REGION || 'us-east-2' }}
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -38,17 +73,65 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Validate deployment mode
+        env:
+          DEPLOYMENT_TARGET: ${{ inputs.deployment_target }}
+          DEPLOYMENT_ENVIRONMENT: ${{ inputs.environment }}
+          PUBLISH_ONLY: ${{ inputs.publish_only }}
+        run: |
+          if [[ "$DEPLOYMENT_TARGET" != "ecs" && "$DEPLOYMENT_TARGET" != "lambda" ]]; then
+            echo "Unsupported deployment_target: $DEPLOYMENT_TARGET"
+            exit 1
+          fi
+          if [[ "$DEPLOYMENT_TARGET" == "lambda" && "$DEPLOYMENT_ENVIRONMENT" != "stage" ]]; then
+            echo "The Lambda test workflow only supports the stage environment."
+            exit 1
+          fi
+          if [[ "$PUBLISH_ONLY" == "true" && "$DEPLOYMENT_TARGET" != "lambda" ]]; then
+            echo "publish_only is only valid for Lambda image bootstrapping."
+            exit 1
+          fi
+          if [[ "$DEPLOYMENT_TARGET" == "lambda" ]]; then
+            for name in LAMBDA_FUNCTION_NAME LAMBDA_IMAGE_TAG MIGRATION_FUNCTION_NAME ENV_BUCKET AWS_REGION; do
+              case "$name" in
+                LAMBDA_FUNCTION_NAME) value="${{ inputs.lambda_function_name }}" ;;
+                LAMBDA_IMAGE_TAG) value="${{ inputs.image_tag }}" ;;
+                MIGRATION_FUNCTION_NAME) value="${{ inputs.migration_function_name }}" ;;
+                ENV_BUCKET) value="${{ inputs.env_bucket }}" ;;
+                AWS_REGION) value="${{ inputs.aws_region || vars.AWS_REGION }}" ;;
+              esac
+              if [[ -z "$value" ]]; then
+                echo "Lambda deployment requires a non-empty $name workflow input/repository variable."
+                exit 1
+              fi
+            done
+          fi
+
       - name: Build Docker image (no push)
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: ${{ inputs.dockerfile }}
           platforms: linux/arm64
           load: true
-          tags: ${{ steps.login-ecr.outputs.registry }}/${{ vars.REPOSITORY }}:${{ inputs.environment }}
-          cache-from: type=gha,scope=${{ inputs.environment }}
-          cache-to: type=gha,mode=max,scope=${{ inputs.environment }},ignore-error=true
+          tags: ${{ format('{0}/{1}:{2}', steps.login-ecr.outputs.registry, vars.REPOSITORY, inputs.image_tag || inputs.environment) }}
+          cache-from: type=gha,scope=${{ inputs.environment }}-${{ inputs.deployment_target }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.environment }}-${{ inputs.deployment_target }},ignore-error=true
+
+      - name: Publish Lambda image only
+        if: inputs.deployment_target == 'lambda' && inputs.publish_only
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.REPOSITORY }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: docker push "$ECR_REGISTRY/$REPOSITORY:$IMAGE_TAG"
+
+      - name: Verify stage web Lambda exists
+        if: inputs.deployment_target == 'lambda' && !inputs.publish_only
+        run: aws lambda get-function --function-name "${{ inputs.lambda_function_name }}" >/dev/null
 
       - name: Detect ORM and package migration bundle
+        if: inputs.deployment_target != 'lambda' || !inputs.publish_only
         env:
           REPOSITORY: ${{ vars.REPOSITORY }}
         run: |
@@ -62,29 +145,30 @@ jobs:
           elif [ -f "drizzle.config.ts" ]; then
             echo "ORM=drizzle" >> $GITHUB_ENV
             FILES="package.json pnpm-lock.yaml tsconfig.json drizzle.config.ts"
-            [ -f pnpm-workspace.yaml ] && FILES="$FILES pnpm-workspace.yaml"
-            [ -d drizzle ] && FILES="$FILES drizzle/"
-            [ -d server/db ] && FILES="$FILES server/db/"
+          [ -f pnpm-workspace.yaml ] && FILES="$FILES pnpm-workspace.yaml"
+          [ -d drizzle ] && FILES="$FILES drizzle/"
+          [ -d server/db ] && FILES="$FILES server/db/"
             if [ ! -d drizzle ] && [ ! -d server/db ]; then
               echo "drizzle.config.ts present but neither drizzle/ nor server/db/ found"
               exit 1
-            fi
-            zip -ry /tmp/migration.zip $FILES
+          fi
+          zip -ry /tmp/migration.zip $FILES
           else
             echo "No supported ORM detected (expected prisma/ or drizzle/)"
             exit 1
           fi
           aws s3 cp /tmp/migration.zip \
-            s3://npts-env-bucket/$REPOSITORY/migrations/${{ github.sha }}.zip
+            s3://${{ inputs.env_bucket || vars.ENV_BUCKET || 'npts-env-bucket' }}/$REPOSITORY/migrations/${{ github.sha }}.zip
 
       - name: Run migration via Lambda
+        if: inputs.deployment_target != 'lambda' || !inputs.publish_only
         run: |
           aws lambda invoke \
-            --function-name npts-migration-${{ vars.REPOSITORY }}-${{ inputs.environment }} \
+            --function-name "${{ inputs.migration_function_name || format('{0}-{1}-{2}', vars.MIGRATION_LAMBDA_PREFIX || 'npts-migration', vars.REPOSITORY, inputs.environment) }}" \
             --invocation-type RequestResponse \
             --cli-read-timeout 900 \
             --cli-binary-format raw-in-base64-out \
-            --payload '{"project":"${{ vars.REPOSITORY }}","environment":"${{ inputs.environment }}","orm":"${{ env.ORM }}","migration_bucket":"npts-env-bucket","migration_key":"${{ vars.REPOSITORY }}/migrations/${{ github.sha }}.zip","seed":${{ vars.SEED_MIGRATION == 'true' }}}' \
+            --payload '{"project":"${{ vars.REPOSITORY }}","environment":"${{ inputs.environment }}","orm":"${{ env.ORM }}","migration_bucket":"${{ inputs.env_bucket || vars.ENV_BUCKET || 'npts-env-bucket' }}","migration_key":"${{ vars.REPOSITORY }}/migrations/${{ github.sha }}.zip","seed":${{ vars.SEED_MIGRATION == 'true' }}}' \
             /tmp/lambda-response.json
 
           STATUS=$(jq -r '.status' /tmp/lambda-response.json)
@@ -95,7 +179,8 @@ jobs:
           fi
           echo "Migration succeeded"
 
-      - name: Push image and deploy
+      - name: Push image and deploy ECS
+        if: inputs.deployment_target == 'ecs'
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           REPOSITORY: ${{ vars.REPOSITORY }}
@@ -112,3 +197,20 @@ jobs:
             --output text \
             --query "service.serviceName" >/dev/null
           echo "Deployed $SERVICE_NAME"
+
+      - name: Push image and deploy Lambda
+        if: inputs.deployment_target == 'lambda' && !inputs.publish_only
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.REPOSITORY }}
+        run: |
+          IMAGE_TAG="${{ inputs.image_tag }}"
+          docker push "$ECR_REGISTRY/$REPOSITORY:$IMAGE_TAG"
+          aws lambda update-function-code \
+            --function-name "${{ inputs.lambda_function_name }}" \
+            --image-uri "$ECR_REGISTRY/$REPOSITORY:$IMAGE_TAG" \
+            --output text \
+            --query "FunctionArn" >/dev/null
+          aws lambda wait function-updated \
+            --function-name "${{ inputs.lambda_function_name }}"
+          echo "Deployed stage Lambda ${{ inputs.lambda_function_name }}"

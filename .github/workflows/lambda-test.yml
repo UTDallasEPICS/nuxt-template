@@ -1,0 +1,64 @@
+name: Build and deploy stage web Lambda test
+
+on:
+  push:
+    branches:
+      - lambda-test
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Run migrations and update the provisioned stage Lambda'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type check
+        run: pnpm typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+  deploy:
+    needs: test
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: stage
+      deployment_target: lambda
+      dockerfile: Dockerfile.lambda
+      image_tag: ${{ vars.STAGE_LAMBDA_IMAGE_TAG }}
+      lambda_function_name: ${{ vars.STAGE_LAMBDA_FUNCTION_NAME }}
+      migration_function_name: ${{ vars.STAGE_MIGRATION_FUNCTION_NAME }}
+      env_bucket: ${{ vars.ENV_BUCKET }}
+      aws_region: ${{ vars.AWS_REGION }}
+      # Push builds the image first. After enabling stage_on_lambda and applying
+      # infra, manually dispatch this workflow with deploy=true.
+      publish_only: ${{ github.event_name == 'push' || !inputs.deploy }}
+    secrets: inherit

@@ -138,6 +138,56 @@ CI runs `pnpm test` automatically on every pull request and on pushes to `dev`/`
 
 **Important**: You must update the GitHub Actions workflow to point to your own repository and AWS configuration.
 
+### Lambda stage test
+
+The `lambda-test` branch has a separate `Dockerfile.lambda` and CI path. It
+builds an ARM64 image with the AWS Lambda Web Adapter, loads the stage `.env`
+object from S3 before starting Nuxt, and uses the Lambda-provided
+`DATABASE_URL=file:/mnt/efs/stage.db` to keep SQLite on the stage EFS mount.
+`better-sqlite3`, `drizzle-orm`, and `drizzle-zod` are production dependencies
+so the Nuxt server bundle has its runtime database modules.
+
+Configure these repository variables for the Lambda test workflow:
+
+| Variable                        | Value                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------- |
+| `STAGE_LAMBDA_FUNCTION_NAME`    | The stage web function name from the OpenTofu output                      |
+| `STAGE_LAMBDA_IMAGE_TAG`        | Must match `stage_lambda_image_tag` in OpenTofu (default: `stage-lambda`) |
+| `STAGE_MIGRATION_FUNCTION_NAME` | The project's stage migration Lambda name                                 |
+| `ENV_BUCKET`                    | The environment/migration S3 bucket name                                  |
+| `AWS_REGION`                    | The AWS region containing the infrastructure                              |
+
+`REPOSITORY`, `ACTIONS_ROLE_ARN`, and `SEED_MIGRATION` remain the shared
+deployment settings. This keeps project names, resource names, image tags,
+bucket, and region out of the reusable workflow itself.
+
+To bootstrap the test safely:
+
+1. Push to `lambda-test`. CI runs tests and publishes the configured image tag
+   to this repository's ECR repository without running migrations or trying to
+   deploy a function.
+2. In `npts-infra/projects.auto.tfvars`, set `stage_on_lambda = true` only for
+   this project; review the plan and apply it. This removes this project's ECS
+   stage service and creates its stage web Lambda.
+3. Manually dispatch **Build and deploy stage web Lambda test** from
+   `lambda-test` with `deploy=true`. CI runs the migration and updates the
+   Lambda image. It uses the existing `ACTIONS_ROLE_ARN` and
+   `vars.REPOSITORY=nuxt-template`. The existing S3 stage env object and stage
+   migration Lambda must also exist.
+
+The function role reads the stage env file and EFS access point. The bootstrap
+preserves explicit Lambda `DATABASE_URL` and upload paths over the legacy ECS
+values in that file. The Lambda test uses the shared ALB, and reserved
+concurrency is one; overlapping requests can be throttled.
+
+The shared GitHub OIDC role's trust policy is intentionally managed
+out-of-band. Add the `lambda-test` branch subject for this repository before
+running this workflow. OpenTofu adds per-project, narrowly scoped Lambda
+deployment permissions only for projects with `stage_on_lambda = true`; the
+ECR/S3 and migration permissions are already provided by the shared role.
+All other projects default to ECS stage and receive no Lambda resources or
+deployment permissions.
+
 ### Update GitHub Actions
 
 Add the following Secrets and Variables to your repository:

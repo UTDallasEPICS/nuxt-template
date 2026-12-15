@@ -1,0 +1,35 @@
+# Build on the same Linux/ARM64 family used by the Lambda runtime. The
+# better-sqlite3 native addon must not be copied from a developer's host OS.
+FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN npm install --global pnpm@10
+RUN pnpm install --frozen-lockfile
+
+COPY . ./
+RUN pnpm build
+
+# Lambda Web Adapter supplies the Lambda Runtime Interface Client for this
+# non-AWS Node base image and converts ALB Lambda events to ordinary HTTP.
+FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS runtime
+
+WORKDIR /var/task
+
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 \
+  /lambda-adapter /opt/extensions/lambda-adapter
+COPY --from=builder /app/.output ./.output
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/scripts/lambda-entrypoint.mjs ./scripts/lambda-entrypoint.mjs
+
+ENV NODE_ENV=production \
+  PORT=3000 \
+  AWS_LWA_PORT=3000 \
+  AWS_LWA_READINESS_CHECK_PATH=/api/health
+
+CMD ["node", "scripts/lambda-entrypoint.mjs"]
