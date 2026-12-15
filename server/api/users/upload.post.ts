@@ -41,9 +41,10 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, message: 'Image already exists.' })
   }
 
-  await fs.writeFile(filePath, file.data, (err) => {
-    if (err) throw err
-  })
+  // Persist the bytes before updating the user's image path. The callback
+  // overload of fs.writeFile returns immediately, so awaiting it does not wait
+  // for the write to finish.
+  fs.writeFileSync(filePath, file.data)
 
   const imagePath = path.join('users', currentUser.id, 'images', randomImageId)
 
