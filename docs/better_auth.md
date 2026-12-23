@@ -7,8 +7,8 @@ This guide covers Better Auth implementation for email OTP authentication in Nux
 ### 1. Install Dependencies
 
 ```bash
-npm install better-auth @better-auth/drizzle-adapter better-sqlite3 nodemailer
-npm install -D drizzle-kit drizzle-orm @types/better-sqlite3 @types/nodemailer
+npm install better-auth @better-auth/drizzle-adapter @libsql/client nodemailer
+npm install -D drizzle-kit drizzle-orm @types/nodemailer
 ```
 
 ### 2. Environment Variables
@@ -98,13 +98,16 @@ Configure Drizzle Kit in `drizzle.config.ts`:
 ```typescript
 import { defineConfig } from 'drizzle-kit'
 
+const url = process.env.DATABASE_URL!
+const isLocalFile = url.startsWith('file:')
+
 export default defineConfig({
   schema: './server/db/schema.ts',
   out: './drizzle',
-  dialect: 'sqlite',
-  dbCredentials: {
-    url: process.env.DATABASE_URL!,
-  },
+  dialect: isLocalFile ? 'sqlite' : 'turso',
+  dbCredentials: isLocalFile
+    ? { url }
+    : { url, authToken: process.env.DATABASE_AUTH_TOKEN },
 })
 ```
 

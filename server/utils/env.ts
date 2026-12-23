@@ -12,6 +12,7 @@ import { z } from 'zod'
 // UPLOAD_STORAGE_PATH is intentionally omitted: it has a safe code default.
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
+  DATABASE_AUTH_TOKEN: z.string().optional(),
   BETTER_AUTH_SECRET: z.string().min(1),
   BETTER_AUTH_URL: z.string().url(),
   EMAIL_HOST: z.string().min(1),
