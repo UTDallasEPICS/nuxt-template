@@ -17,6 +17,13 @@ export default defineNuxtConfig({
   typescript: {
     typeCheck: process.env.NODE_ENV !== 'production',
   },
+  nitro: {
+    externals: {
+      // libsql loads its platform-specific native module dynamically; include
+      // the ECS runtime's Alpine ARM64 package in Nitro's server output.
+      traceInclude: ['@libsql/linux-arm64-musl'],
+    },
+  },
   vite: {
     optimizeDeps: {
       include: ['better-auth/client/plugins', 'better-auth/vue', 'zod'],
