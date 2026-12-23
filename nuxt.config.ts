@@ -21,7 +21,7 @@ export default defineNuxtConfig({
     externals: {
       // libsql loads its platform-specific native module dynamically; include
       // the ECS runtime's Alpine ARM64 package in Nitro's server output.
-      traceInclude: ['@libsql/linux-arm64-musl'],
+      traceInclude: ['./node_modules/@libsql/linux-arm64-musl/index.node'],
     },
   },
   vite: {
