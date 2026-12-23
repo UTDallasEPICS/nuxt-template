@@ -1,11 +1,13 @@
 import 'dotenv/config'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { createClient } from '@libsql/client'
+import { drizzle } from 'drizzle-orm/libsql'
 import * as schema from './schema'
 
-const connectionString = process.env.DATABASE_URL!.replace('file:', '')
-const sqlite = new Database(connectionString)
-const db = drizzle(sqlite, { schema })
+const client = createClient({
+  url: process.env.DATABASE_URL!,
+  authToken: process.env.DATABASE_AUTH_TOKEN || undefined,
+})
+const db = drizzle({ client, schema })
 
 async function main() {
   console.log('Start seeding...')
@@ -32,10 +34,10 @@ async function main() {
 
 main()
   .then(() => {
-    sqlite.close()
+    client.close()
   })
   .catch((e) => {
     console.error(e)
-    sqlite.close()
+    client.close()
     process.exit(1)
   })

@@ -7,7 +7,7 @@ A modern, production-ready Nuxt 4 template featuring a robust authentication sys
 - **Nuxt 4**: The latest and greatest from the Nuxt team.
 - **Better Auth**: Comprehensive authentication with **Email OTP** support.
 - **Drizzle**: Type-safe ORM for interacting with the database.
-- **SQLite**: Lightweight, zero-configuration database, ideal for development and small-to-medium projects.
+- **libSQL**: SQLite-compatible database, using a local file for development and supporting remote libSQL servers.
 - **Nuxt UI v4**: Beautiful, accessible, and customizable UI components built with Tailwind CSS.
 - **Nodemailer**: Pre-configured for sending verification emails via Gmail.
 - **Vitest**: A ready-to-run testing baseline with an example component test. See [Testing](#testing).
@@ -17,7 +17,7 @@ A modern, production-ready Nuxt 4 template featuring a robust authentication sys
 - **Framework**: [Nuxt](https://nuxt.com/)
 - **Auth**: [Better Auth](https://www.better-auth.com/)
 - **ORM**: [Drizzle](https://orm.drizzle.team/)
-- **Database**: [SQLite](https://sqlite.org/)
+- **Database**: [libSQL](https://turso.tech/libsql), with local SQLite-compatible file support
 - **UI Framework**: [Nuxt UI](https://ui.nuxt.com/)
 - **Email**: [Nodemailer](https://nodemailer.com/)
 
@@ -50,7 +50,8 @@ cp .env.example .env
 
 Open `.env` and configure the following:
 
-- `DATABASE_URL`: The SQLite connection string (default: `file:./dev.db`).
+- `DATABASE_URL`: A libSQL URL. Use `file:./dev.db` for local development; remote libSQL servers use their HTTP(S) URL.
+- `DATABASE_AUTH_TOKEN`: Optional auth token for remote libSQL servers. Leave unset for a local file.
 - `BETTER_AUTH_SECRET`: A secure random string for encryption. You can generate one using `openssl rand -hex 32`.
 - `BETTER_AUTH_URL`: The base URL of your application (default: `http://localhost:3000`).
 - `EMAIL_USER`: Your Gmail address (for OTP delivery).

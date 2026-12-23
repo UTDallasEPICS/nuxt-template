@@ -1,16 +1,19 @@
 import 'dotenv/config'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { createClient } from '@libsql/client'
+import { drizzle } from 'drizzle-orm/libsql'
 import * as schema from '../db/schema'
 import { env } from './env'
 
-const connectionString = env.DATABASE_URL.replace('file:', '')
+const client = createClient({
+  url: env.DATABASE_URL,
+  authToken: env.DATABASE_AUTH_TOKEN || undefined,
+})
 
 const globalForDb = globalThis as unknown as {
   db: ReturnType<typeof drizzle<typeof schema>> | undefined
 }
 
-export const db = globalForDb.db ?? drizzle(new Database(connectionString), { schema })
+export const db = globalForDb.db ?? drizzle({ client, schema })
 
 if (process.env.NODE_ENV !== 'production') {
   globalForDb.db = db
